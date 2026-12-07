@@ -19,6 +19,10 @@ namespace TaskTrackerAPI.Extensions
                 Encoding.UTF8.GetByteCount(jwtSecret) < 32 ||
                 jwtSecret.Contains("YOUR_SUPER_SECRET_KEY_HERE",
                     StringComparison.OrdinalIgnoreCase) ||
+                jwtSecret.Contains("YOURSUPERSECRETKEYHERE",
+                    StringComparison.OrdinalIgnoreCase) ||
+                jwtSecret.Contains("YOUR_JWT_SECRET_KEY_HERE",
+                    StringComparison.OrdinalIgnoreCase) ||
                 jwtSecret.Contains("CHANGE_ME",
                     StringComparison.OrdinalIgnoreCase) ||
                 jwtSecret.Contains("PLACEHOLDER",

@@ -1,229 +1,120 @@
+using System.Data;
+using Microsoft.EntityFrameworkCore;
 
-namespace TaskTrackerAPI.Services
+namespace TaskTrackerAPI.Services;
+
+public sealed class UserService(
+    IUserRepository userRepository,
+    ICurrentUserService currentUser,
+    IProjectRepository projectRepository,
+    IUnitOfWork unitOfWork,
+    TaskTrackerContext context,
+    IAuditLogWriter audit) : IUserService
 {
-    public class UserService : IUserService
+    public async Task<ServiceResult> DeleteAsync(int id, CancellationToken cancellationToken = default)
     {
-        private readonly IUserRepository _userRepository;
-        private readonly ICurrentUserService _currentUser;
-        private readonly IProjectRepository _projectRepository;
-        private readonly IUnitOfWork _unitOfWork;
+        var result = new ServiceResult();
+        if (!currentUser.IsAdmin) return Fail(result, ServiceErrorType.Forbidden, "Only SuperAdmin can deactivate users.");
+        await using var tx = await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+        await unitOfWork.AcquireApplicationLockAsync("AdminMembership", cancellationToken);
+        var user = await userRepository.FindByIDAsync(id, cancellationToken);
+        if (user is null) return Fail(result, ServiceErrorType.NotFound, "User not found.");
+        if (!user.IsActive) return Fail(result, ServiceErrorType.Conflict, "User is already deactivated.");
 
-        public UserService(
-            IUserRepository userRepository,
-            ICurrentUserService currentUser,
-            IProjectRepository projectRepository,
-            IUnitOfWork unitOfWork)
+        if (user.IsSuperAdmin && await userRepository.CountSuperAdminAsync(cancellationToken) <= 1)
+            return Fail(result, ServiceErrorType.Conflict, "Cannot deactivate the last SuperAdmin account.");
+        if (await projectRepository.HasProjectsAsync(id, cancellationToken))
+            return Fail(result, ServiceErrorType.Conflict, "Transfer ownership or archive the user's active projects before deactivation.");
+        if (await context.Tasks.AnyAsync(t => t.AssignedUserId == id &&
+                (t.Status == ProjectTaskStatus.ToDo || t.Status == ProjectTaskStatus.InProgress), cancellationToken))
+            return Fail(result, ServiceErrorType.Conflict, "Reassign or cancel this user's open tasks before deactivation.");
+
+        var now = DateTime.UtcNow;
+        var memberships = await context.ProjectParticipants.Where(m => m.UserId == id && m.IsActive).ToListAsync(cancellationToken);
+        foreach (var membership in memberships)
         {
-            _userRepository = userRepository;
-            _currentUser = currentUser;
-            _projectRepository = projectRepository;
-            _unitOfWork = unitOfWork;
+            membership.IsActive = false;
+            membership.LeftAtUtc = now;
         }
+        user.IsActive = false;
+        user.DeactivatedAtUtc = now;
+        user.DeactivatedByUserId = currentUser.UserId;
+        user.SecurityStamp = Guid.NewGuid().ToString("N");
+        audit.Record("User.Deactivated", "User", id, details: new { user.Email });
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+        result.Success = true;
+        return result;
+    }
 
-        public async Task<ServiceResult> DeleteAsync(
-            int id,
-            CancellationToken cancellationToken = default)
-        {
-            var validationResult = new ServiceResult();
+    public async Task<ServiceResult> ReactivateAsync(int id, CancellationToken cancellationToken = default)
+    {
+        var result = new ServiceResult();
+        if (!currentUser.IsAdmin) return Fail(result, ServiceErrorType.Forbidden, "Only SuperAdmin can reactivate users.");
+        await using var tx = await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+        await unitOfWork.AcquireApplicationLockAsync("AdminMembership", cancellationToken);
+        var user = await userRepository.FindByIDAsync(id, cancellationToken);
+        if (user is null) return Fail(result, ServiceErrorType.NotFound, "User not found.");
+        if (user.IsActive) return Fail(result, ServiceErrorType.Conflict, "User is already active.");
+        user.IsActive = true;
+        user.DeactivatedAtUtc = null;
+        user.DeactivatedByUserId = null;
+        user.SecurityStamp = Guid.NewGuid().ToString("N");
+        audit.Record("User.Reactivated", "User", id, details: new { user.Email });
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+        result.Success = true;
+        return result;
+    }
 
-            // Serialize admin removals/demotions so two concurrent requests
-            // cannot both observe two admins and remove both.
-            await using var transaction = await _unitOfWork.BeginTransactionAsync(
-                System.Data.IsolationLevel.Serializable,
-                cancellationToken);
-            await _unitOfWork.AcquireApplicationLockAsync(
-                "AdminMembership",
-                cancellationToken);
+    public async Task<UserResponseDto?> FindByIDAsync(int id, CancellationToken cancellationToken = default)
+    {
+        var user = await userRepository.FindByIDAsync(id, cancellationToken);
+        return user is null ? null : UserMapper.ToResponseDto(user);
+    }
 
-            var user = await _userRepository.FindByIDAsync(
-                id, cancellationToken);
+    public Task<PagedResultDto<UserResponseDto>> ListAllAsync(PaginationQueryDto pagination, CancellationToken cancellationToken = default)
+        => userRepository.GetPagedAsync(pagination, cancellationToken);
 
-            if (user == null)
-            {
-                validationResult.ErrorType = ServiceErrorType.NotFound;
-                validationResult.Errors.Add("User not found.");
-                return validationResult;
-            }
+    public async Task<ServiceResult<UserResponseDto>> UpdateAsync(int id, UserDto dto, CancellationToken cancellationToken = default)
+    {
+        var result = new ServiceResult<UserResponseDto>();
+        var user = await userRepository.FindByIDAsync(id, cancellationToken);
+        if (user is null) return Fail(result, ServiceErrorType.NotFound, "User not found.");
+        if (!user.IsActive) return Fail(result, ServiceErrorType.Conflict, "Deactivated accounts cannot be updated.");
+        if (string.IsNullOrWhiteSpace(dto.Email) || dto.Email.Any(char.IsWhiteSpace))
+            return Fail(result, ServiceErrorType.Validation, "Email format is invalid.");
 
-            if (user.Role == UserRole.Admin)
-            {
-                var adminCount = await _userRepository.CountAdminAsync(
-                    cancellationToken);
+        var normalizedEmail = dto.Email.Trim().ToLowerInvariant();
+        var otherUser = await userRepository.FindByEmailAsync(normalizedEmail, cancellationToken);
+        if (otherUser is not null && otherUser.Id != id)
+            return Fail(result, ServiceErrorType.Conflict, "Email is already registered.");
 
-                if (adminCount <= 1)
-                {
-                    validationResult.ErrorType = ServiceErrorType.Conflict;
-                    validationResult.Errors.Add(
-                        "Cannot delete the last admin account.");
+        var oldName = user.Name;
+        var oldEmail = user.Email;
+        user.Name = dto.Name.Trim();
+        user.Email = normalizedEmail;
+        audit.Record("User.ProfileUpdated", "User", id, details: new { OldName = oldName, NewName = user.Name, OldEmail = oldEmail, NewEmail = normalizedEmail });
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        result.Success = true;
+        result.Data = UserMapper.ToResponseDto(user);
+        return result;
+    }
 
-                    return validationResult;
-                }
-            }
+    public Task<PagedResultDto<UserResponseDto>> GetAllProjectedAsync(PaginationQueryDto pagination, CancellationToken cancellationToken = default)
+        => userRepository.GetPagedAsync(pagination, cancellationToken);
 
-            var hasProjects = await _projectRepository.HasProjectsAsync(
-                id, cancellationToken);
+    private static ServiceResult Fail(ServiceResult result, ServiceErrorType error, string message)
+    {
+        result.ErrorType = error;
+        result.Errors.Add(message);
+        return result;
+    }
 
-            if (hasProjects)
-            {
-                validationResult.ErrorType = ServiceErrorType.Conflict;
-                validationResult.Errors.Add(
-                    "Cannot delete this user because they own one or more projects.");
-
-                return validationResult;
-            }
-
-            var hasAssignedTasks = await _userRepository.HasAssignedTasksAsync(
-                id, cancellationToken);
-
-            var hasComments = await _userRepository.HasCommentsAsync(
-                id, cancellationToken);
-
-            if (hasAssignedTasks || hasComments)
-            {
-                validationResult.ErrorType = ServiceErrorType.Conflict;
-                validationResult.Errors.Add(
-                    "Cannot delete this user because they have assigned tasks or comments.");
-
-                return validationResult;
-            }
-
-            _userRepository.Delete(user);
-
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-
-            validationResult.Success = true;
-            return validationResult;
-        }
-
-        public async Task<UserResponseDto?> FindByIDAsync(int id, CancellationToken cancellationToken = default)
-        {
-            var user = await _userRepository.FindByIDAsync(id, cancellationToken);
-
-            return user != null
-                ? UserMapper.ToResponseDto(user)
-                : null;
-        }
-
-        public async Task<PagedResultDto<UserResponseDto>> ListAllAsync(
-            PaginationQueryDto pagination,
-            CancellationToken cancellationToken = default)
-        {
-            return await _userRepository.GetPagedAsync(pagination, cancellationToken);
-        }
-
-        public async Task<ServiceResult<UserResponseDto>> UpdateAsync(
-            int id,
-            UserDto userDto,
-            CancellationToken cancellationToken = default)
-        {
-            var validationResult = new ServiceResult<UserResponseDto>();
-
-            var user = await _userRepository.FindByIDAsync(
-                id, cancellationToken);
-
-            if (user == null)
-            {
-                validationResult.ErrorType = ServiceErrorType.NotFound;
-                validationResult.Errors.Add("User not found.");
-                return validationResult;
-            }
-
-            if (string.IsNullOrWhiteSpace(userDto.Email) ||
-                userDto.Email.Any(char.IsWhiteSpace))
-            {
-                validationResult.ErrorType = ServiceErrorType.Validation;
-                validationResult.Errors.Add("Email format is invalid.");
-                return validationResult;
-            }
-
-            var normalizedEmail = userDto.Email.Trim().ToLowerInvariant();
-
-            var userWithEmail = await _userRepository.FindByEmailAsync(
-                normalizedEmail, cancellationToken);
-
-            if (userWithEmail != null && userWithEmail.Id != id)
-            {
-                validationResult.ErrorType = ServiceErrorType.Conflict;
-                validationResult.Errors.Add("Email is already registered.");
-                return validationResult;
-            }
-
-            user.Name = userDto.Name.Trim();
-            user.Email = normalizedEmail;
-
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-            validationResult.Success = true;
-            validationResult.Data = UserMapper.ToResponseDto(user);
-
-            return validationResult;
-        }
-
-        public async Task<ServiceResult<UserResponseDto>> UpdateRoleAsync(
-            int id,
-            UpdateUserRoleDto roleDto,
-            CancellationToken cancellationToken = default)
-        {
-            var validationResult = new ServiceResult<UserResponseDto>();
-
-            await using var transaction = await _unitOfWork.BeginTransactionAsync(
-                System.Data.IsolationLevel.Serializable,
-                cancellationToken);
-            await _unitOfWork.AcquireApplicationLockAsync(
-                "AdminMembership",
-                cancellationToken);
-
-            var user = await _userRepository.FindByIDAsync(
-                id, cancellationToken);
-
-            if (user == null)
-            {
-                validationResult.ErrorType = ServiceErrorType.NotFound;
-                validationResult.Errors.Add("User not found.");
-                return validationResult;
-            }
-
-            if (!Enum.IsDefined(roleDto.Role))
-            {
-                validationResult.ErrorType = ServiceErrorType.Validation;
-                validationResult.Errors.Add("Invalid role.");
-                return validationResult;
-            }
-
-            var newRole = roleDto.Role;
-
-            if (user.Role == UserRole.Admin && newRole == UserRole.User)
-            {
-                var adminCount = await _userRepository.CountAdminAsync(
-                    cancellationToken);
-
-                if (adminCount <= 1)
-                {
-                    validationResult.ErrorType = ServiceErrorType.Conflict;
-                    validationResult.Errors.Add(
-                        "Can't remove the role of the last admin.");
-
-                    return validationResult;
-                }
-            }
-
-            user.Role = newRole;
-
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-
-            validationResult.Success = true;
-            validationResult.Data = UserMapper.ToResponseDto(user);
-
-            return validationResult;
-        }
-
-        public async Task<PagedResultDto<UserResponseDto>> GetAllProjectedAsync(
-            PaginationQueryDto pagination,
-            CancellationToken cancellationToken = default)
-        {
-            return await _userRepository.GetPagedAsync(pagination, cancellationToken);
-        }
+    private static ServiceResult<T> Fail<T>(ServiceResult<T> result, ServiceErrorType error, string message)
+    {
+        result.ErrorType = error;
+        result.Errors.Add(message);
+        return result;
     }
 }

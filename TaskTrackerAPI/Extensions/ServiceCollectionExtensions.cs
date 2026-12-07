@@ -38,6 +38,15 @@ namespace TaskTrackerAPI.Extensions
             services.AddScoped<ITaskService, TaskService>();
             services.AddScoped<ICommentService, CommentService>();
             services.AddScoped<IUserService, UserService>();
+            services.AddScoped<IAuditLogWriter, AuditLogWriter>();
+            services.AddScoped<IProjectPermissionService, ProjectPermissionService>();
+            services.AddScoped<IAccessRoleService, AccessRoleService>();
+            services.AddScoped<IAuditLogService, AuditLogService>();
+            services.AddScoped<IReportService, ReportService>();
+            services.AddScoped<IEmailSender>(provider =>
+                string.IsNullOrWhiteSpace(configuration["Email:Smtp:Host"])
+                    ? new UnconfiguredEmailSender(provider.GetRequiredService<ILogger<UnconfiguredEmailSender>>())
+                    : new SmtpEmailSender(configuration, provider.GetRequiredService<ILogger<SmtpEmailSender>>()));
 
             // Data Protection key ring must persist across restarts and instances.
             var dataProtection = services.AddDataProtection()
@@ -84,7 +93,7 @@ namespace TaskTrackerAPI.Extensions
             // Authentication Services
             services.AddScoped<PasswordHasher<User>>();
             services.AddScoped<IAuthService, AuthService>();
-            services.AddScoped<AdminBootstrapper>();
+            services.AddScoped<DatabaseSeeder>();
             services.AddHostedService<LoginAttemptRetentionService>();
             services.AddScoped<IJwtService, JwtService>();
             services.AddScoped<ILoginAttemptService, LoginAttemptService>();

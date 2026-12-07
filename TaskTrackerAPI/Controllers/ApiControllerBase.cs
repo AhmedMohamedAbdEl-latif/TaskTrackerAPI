@@ -61,5 +61,16 @@ namespace TaskTrackerAPI.Controllers
                 TraceId = HttpContext.TraceIdentifier
             });
         }
+
+        protected IActionResult UnauthorizedError(string message = "Authentication is required.")
+        {
+            return HandleError(new ServiceResult
+            {
+                Success = false,
+                ErrorType = ServiceErrorType.Unauthorized,
+                Errors = new List<string> { message },
+                TraceId = HttpContext.TraceIdentifier
+            });
+        }
     }
 }

@@ -35,8 +35,10 @@ namespace TaskTrackerAPI.Services.Auth
             {
                 new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
                 new Claim(ClaimTypes.Email, user.Email),
-                new Claim(ClaimTypes.Role, user.Role.ToString())
+                new Claim("security_stamp", user.SecurityStamp)
             };
+            if (user.IsSuperAdmin)
+                claims.Add(new Claim(ClaimTypes.Role, "SuperAdmin"));
 
             var securityKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key));
 

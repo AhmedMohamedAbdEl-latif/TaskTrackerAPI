@@ -34,6 +34,6 @@ namespace TaskTrackerAPI.Services
         }
 
         public bool IsAdmin =>
-            User?.IsInRole(UserRole.Admin.ToString()) == true;
+            User?.IsInRole("SuperAdmin") == true;
     }
 }

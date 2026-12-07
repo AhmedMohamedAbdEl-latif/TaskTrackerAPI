@@ -29,6 +29,8 @@ namespace TaskTrackerAPI.Services
             PaginationQueryDto pagination,
             CancellationToken cancellationToken = default);
         Task<ServiceResult> UpdateStatusAsync(int id, UpdateTaskStatusDto statusDto, CancellationToken cancellationToken = default);
+        Task<ServiceResult> CancelAsync(int id, CancellationToken cancellationToken = default);
+        Task<ServiceResult> ReopenCancelledAsync(int id, CancellationToken cancellationToken = default);
         Task<ServiceResult<PagedResultDto<TaskResponseDto>>> GetPagedAsync(PaginationQueryDto pagination, CancellationToken cancellationToken = default);
     }
 }

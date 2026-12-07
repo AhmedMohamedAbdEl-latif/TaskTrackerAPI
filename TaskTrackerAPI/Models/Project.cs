@@ -8,7 +8,8 @@ namespace TaskTrackerAPI.Models
         [MaxLength(100)]
         [Required]
         public string Name { get; set; } = string.Empty;
-        public int OwnerId { get; set; }
-        public User Owner { get; set; } = null!;
+        public DateTime? ArchivedAtUtc { get; set; }
+        public int? ArchivedByUserId { get; set; }
+        public ICollection<ProjectParticipant> Participants { get; set; } = new List<ProjectParticipant>();
     }
 }

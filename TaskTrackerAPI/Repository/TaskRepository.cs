@@ -29,6 +29,7 @@ namespace TaskTrackerAPI.Repository
         {
             return await _context.Tasks
                  .Include(t => t.Project)
+                 .Include(t => t.AssignedUser)
                  .FirstOrDefaultAsync(t => t.Id == id, cancellationToken);
         }
         public async Task<List<ProjectTask>> GetByProjectIDAsync(int projectId, CancellationToken cancellationToken = default)
@@ -59,7 +60,7 @@ namespace TaskTrackerAPI.Repository
 
         public async Task<TaskStatsDto> GetStatsAsync(CancellationToken cancellationToken = default)
         {
-            var now = DateTime.UtcNow;
+            var todayUtc = DateOnly.FromDateTime(DateTime.UtcNow);
 
             return new TaskStatsDto
             {
@@ -69,7 +70,10 @@ namespace TaskTrackerAPI.Repository
 
                 Done = await _context.Tasks.CountAsync(t => t.Status == ProjectTaskStatus.Done, cancellationToken),
 
-                OverDue = await _context.Tasks.CountAsync(t => t.DueDate < now && t.Status != ProjectTaskStatus.Done, cancellationToken),
+                Cancelled = await _context.Tasks.CountAsync(t => t.Status == ProjectTaskStatus.Cancelled, cancellationToken),
+
+                OverDue = await _context.Tasks.CountAsync(t => t.DueDate < todayUtc &&
+                    t.Status != ProjectTaskStatus.Done && t.Status != ProjectTaskStatus.Cancelled, cancellationToken),
 
             };
 
@@ -99,7 +103,9 @@ namespace TaskTrackerAPI.Repository
                     DueDate = t.DueDate,
                     Status = t.Status,
                     ProjectId = t.ProjectId,
-                    AssignedUserId = t.AssignedUserId
+                    ProjectName = t.Project.Name,
+                    AssignedUserId = t.AssignedUserId,
+                    AssignedUserName = t.AssignedUser.Name
                 })
                 .ToListAsync(cancellationToken);
         }
@@ -107,8 +113,8 @@ namespace TaskTrackerAPI.Repository
         {
             return await _context.Tasks.AnyAsync(t =>
                 t.Id == taskId &&
-                (t.AssignedUserId == userId ||
-                 t.Project.OwnerId == userId), cancellationToken);
+                t.Project.Participants.Any(m => m.UserId == userId &&
+                    (m.IsActive && t.Project.ArchivedAtUtc == null || m.IsOwner && t.Project.ArchivedAtUtc != null)), cancellationToken);
         }
 
         public async Task<List<ProjectTask>> GetAccessibleTasksByProjectAsync(
@@ -120,8 +126,8 @@ namespace TaskTrackerAPI.Repository
                 .AsNoTracking()
                 .Where(t =>
                     t.ProjectId == projectId &&
-                    (t.AssignedUserId == userId ||
-                     t.Project.OwnerId == userId))
+                    t.Project.Participants.Any(m => m.UserId == userId &&
+                        (m.IsActive && t.Project.ArchivedAtUtc == null || m.IsOwner && t.Project.ArchivedAtUtc != null)))
                 .OrderBy(t => t.Id)
                 .ToListAsync(cancellationToken);
         }
@@ -135,8 +141,8 @@ namespace TaskTrackerAPI.Repository
                 .AsNoTracking()
                 .Where(t =>
                     t.Status == status &&
-                    (t.AssignedUserId == userId ||
-                     t.Project.OwnerId == userId))
+                    t.Project.Participants.Any(m => m.UserId == userId &&
+                        (m.IsActive && t.Project.ArchivedAtUtc == null || m.IsOwner && t.Project.ArchivedAtUtc != null)))
                 .OrderBy(t => t.Id)
                 .ToListAsync(cancellationToken);
         }
@@ -146,8 +152,8 @@ namespace TaskTrackerAPI.Repository
             return await _context.Tasks
                 .AsNoTracking()
                 .Where(t =>
-                    t.AssignedUserId == userId ||
-                    t.Project.OwnerId == userId)
+                    t.Project.Participants.Any(m => m.UserId == userId &&
+                        (m.IsActive && t.Project.ArchivedAtUtc == null || m.IsOwner && t.Project.ArchivedAtUtc != null)))
                 .OrderBy(t => t.Id)
                 .ToListAsync(cancellationToken);
         }
@@ -161,8 +167,8 @@ namespace TaskTrackerAPI.Repository
             if (accessibleUserId.HasValue)
             {
                 var userId = accessibleUserId.Value;
-                query = query.Where(t => t.AssignedUserId == userId ||
-                    t.Project.OwnerId == userId);
+                query = query.Where(t => t.Project.Participants.Any(m => m.UserId == userId &&
+                    (m.IsActive && t.Project.ArchivedAtUtc == null || m.IsOwner && t.Project.ArchivedAtUtc != null)));
             }
 
             return await ProjectResponse(query.OrderBy(t => t.Id))
@@ -180,8 +186,8 @@ namespace TaskTrackerAPI.Repository
             if (accessibleUserId.HasValue)
             {
                 var userId = accessibleUserId.Value;
-                query = query.Where(t => t.AssignedUserId == userId ||
-                    t.Project.OwnerId == userId);
+                query = query.Where(t => t.Project.Participants.Any(m => m.UserId == userId &&
+                    (m.IsActive && t.Project.ArchivedAtUtc == null || m.IsOwner && t.Project.ArchivedAtUtc != null)));
             }
 
             return await ProjectResponse(query.OrderBy(t => t.Id))
@@ -199,8 +205,8 @@ namespace TaskTrackerAPI.Repository
             if (accessibleUserId.HasValue)
             {
                 var userId = accessibleUserId.Value;
-                query = query.Where(t => t.AssignedUserId == userId ||
-                    t.Project.OwnerId == userId);
+                query = query.Where(t => t.Project.Participants.Any(m => m.UserId == userId &&
+                    (m.IsActive && t.Project.ArchivedAtUtc == null || m.IsOwner && t.Project.ArchivedAtUtc != null)));
             }
 
             return await ProjectResponse(query.OrderBy(t => t.Id))
@@ -213,7 +219,8 @@ namespace TaskTrackerAPI.Repository
             CancellationToken cancellationToken = default)
         {
             return await ProjectResponse(_context.Tasks.AsNoTracking()
-                    .Where(t => t.AssignedUserId == userId)
+                    .Where(t => t.AssignedUserId == userId && t.Project.Participants.Any(m => m.UserId == userId &&
+                        (m.IsActive && t.Project.ArchivedAtUtc == null || m.IsOwner && t.Project.ArchivedAtUtc != null)))
                     .OrderBy(t => t.Id))
                 .ToPagedResultAsync(pagination, cancellationToken);
         }
@@ -229,7 +236,9 @@ namespace TaskTrackerAPI.Repository
                 DueDate = t.DueDate,
                 Status = t.Status,
                 ProjectId = t.ProjectId,
-                AssignedUserId = t.AssignedUserId
+                ProjectName = t.Project.Name,
+                AssignedUserId = t.AssignedUserId,
+                AssignedUserName = t.AssignedUser.Name
             });
         }
     }

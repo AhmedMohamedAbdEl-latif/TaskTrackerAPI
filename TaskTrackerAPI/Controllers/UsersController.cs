@@ -22,7 +22,7 @@ namespace TaskTrackerAPI.Controllers
 
         // GET: api/users
         [HttpGet]
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "SuperAdmin")]
         public async Task<IActionResult> GetAllUsers(
             [FromQuery] PaginationQueryDto pagination,
             CancellationToken cancellationToken)
@@ -33,7 +33,7 @@ namespace TaskTrackerAPI.Controllers
         }
 
         // GET: api/users/projected
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "SuperAdmin")]
         [HttpGet("projected")]
         public async Task<IActionResult> GetAllProjected(
             [FromQuery] PaginationQueryDto pagination,
@@ -80,25 +80,8 @@ namespace TaskTrackerAPI.Controllers
             return Ok(SuccessResult());
         }
 
-        // PATCH: api/users/{id}/role
-        [Authorize(Roles = "Admin")]
-        [HttpPatch("{id}/role")]
-        public async Task<IActionResult> UpdateRole(
-            [Range(1, int.MaxValue)] int id,
-            UpdateUserRoleDto roleDto,
-            CancellationToken cancellationToken)
-        {
-            var result = await _userService.UpdateRoleAsync(
-                id, roleDto, cancellationToken);
-
-            if (!result.Success)
-                return HandleError(result);
-
-            return Ok(SuccessResult());
-        }
-
         // DELETE: api/users/{id}
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "SuperAdmin")]
         [HttpDelete("{id}")]
         public async Task<IActionResult> Delete(
             [Range(1, int.MaxValue)] int id,
@@ -111,6 +94,24 @@ namespace TaskTrackerAPI.Controllers
             if (!result.Success)
                 return HandleError(result);
 
+            return Ok(SuccessResult());
+        }
+
+        [Authorize(Roles = "SuperAdmin")]
+        [HttpPatch("{id}/deactivate")]
+        public async Task<IActionResult> Deactivate([Range(1, int.MaxValue)] int id, CancellationToken cancellationToken)
+        {
+            var result = await _userService.DeleteAsync(id, cancellationToken);
+            if (!result.Success) return HandleError(result);
+            return Ok(SuccessResult());
+        }
+
+        [Authorize(Roles = "SuperAdmin")]
+        [HttpPatch("{id}/activate")]
+        public async Task<IActionResult> Reactivate([Range(1, int.MaxValue)] int id, CancellationToken cancellationToken)
+        {
+            var result = await _userService.ReactivateAsync(id, cancellationToken);
+            if (!result.Success) return HandleError(result);
             return Ok(SuccessResult());
         }
     }

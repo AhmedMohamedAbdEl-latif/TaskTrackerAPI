@@ -1,278 +1,118 @@
-namespace TaskTrackerAPI.Services
+namespace TaskTrackerAPI.Services;
+
+public sealed class CommentService(
+    ICommentRepository comments,
+    IUserRepository users,
+    ITaskRepository tasks,
+    IUnitOfWork unitOfWork,
+    ICurrentUserService currentUser,
+    IProjectPermissionService permissions,
+    IAuditLogWriter audit) : ICommentService
 {
-    public class CommentService : ICommentService
+    public async Task<ServiceResult<CommentResponseDto>> CreateAsync(CreateCommentDto dto, CancellationToken cancellationToken = default)
     {
-        private readonly ICommentRepository _commentRepository;
-        private readonly ITaskRepository _taskRepository;
-        private readonly IUserRepository _userRepository;
-        private readonly IUnitOfWork _unitOfWork;
-        private readonly ICurrentUserService _currentUser;
+        var result = new ServiceResult<CommentResponseDto>();
+        if (!currentUser.UserId.HasValue) return Fail(result, ServiceErrorType.Unauthorized, "User is not authenticated.");
+        var task = await tasks.FindByIDAsync(dto.TaskId, cancellationToken);
+        if (task is null) return Fail(result, ServiceErrorType.NotFound, "Task not found.");
+        if (task.Project.ArchivedAtUtc.HasValue) return Fail(result, ServiceErrorType.Conflict, "Comments cannot be added to archived projects.");
+        if (!currentUser.IsAdmin && !await permissions.HasAsync(currentUser.UserId.Value, task.ProjectId, ProjectPermissionKeys.CommentsCreate, cancellationToken))
+            return Fail(result, ServiceErrorType.Forbidden, "You do not have permission to comment on this task.");
+        if (!await users.ExistsAsync(currentUser.UserId.Value, cancellationToken))
+            return Fail(result, ServiceErrorType.NotFound, "User not found.");
 
-        public CommentService(
-            ICommentRepository commentRepository,
-            IUserRepository userRepository,
-            ITaskRepository taskRepository,
-            IUnitOfWork unitOfWork,
-            ICurrentUserService currentUser
-)
+        var comment = new Comment
         {
-            _commentRepository = commentRepository;
-            _userRepository = userRepository;
-            _taskRepository = taskRepository;
-            _unitOfWork = unitOfWork;
-            _currentUser = currentUser;
-        }
-
-        public async Task<ServiceResult<CommentResponseDto>> CreateAsync(CreateCommentDto commentDto, CancellationToken cancellationToken = default)
-        {
-           var validationResult = new ServiceResult<CommentResponseDto>();
-
-            var userId = _currentUser.UserId;
-
-            if (!userId.HasValue)
-            {
-                validationResult.ErrorType = ServiceErrorType.Unauthorized;
-                validationResult.Errors.Add("User is not authenticated.");
-                return validationResult;
-            }
-
-            var userExists = await _userRepository.ExistsAsync(userId.Value, cancellationToken);
-
-            if (!userExists)
-            {
-                validationResult.ErrorType = ServiceErrorType.NotFound;
-                validationResult.Errors.Add("User not found.");
-                return validationResult;
-            }
-
-            var taskExists = await _taskRepository.ExistsAsync(commentDto.TaskId, cancellationToken);
-
-            if (!taskExists)
-            {
-                validationResult.ErrorType = ServiceErrorType.NotFound;
-                validationResult.Errors.Add("Task not found");
-                return validationResult;
-            }
-
-            if (!_currentUser.IsAdmin)
-            {
-                var canAccess = await _taskRepository.CanUserAccessTaskAsync(
-                    commentDto.TaskId,
-                    userId.Value,
-                    cancellationToken);
-
-                if (!canAccess)
-                {
-                    validationResult.ErrorType = ServiceErrorType.Forbidden;
-                    validationResult.Errors.Add(
-                        "You are not allowed to add comments to this task.");
-
-                    return validationResult;
-                }
-            }
-
-            var comment = new Comment
-            {
-                UserId = userId.Value,
-                TaskId = commentDto.TaskId,
-                Content = commentDto.Content.Trim(),
-                CreatedAt = DateTime.UtcNow
-            };
-
-
-            _commentRepository.Create(comment);
-
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-            validationResult.Success = true;
-
-            validationResult.Data = CommentMapper.ToResponseDto(comment);
-            return validationResult;
-        }
-        public async Task<ServiceResult<CommentResponseDto>> UpdateAsync(int id, UpdateCommentDto commentDto, CancellationToken cancellationToken = default)
-        {
-           var validationResult = new ServiceResult<CommentResponseDto>();
-
-            var comment = await _commentRepository.GetByIdAsync(id, cancellationToken);
-
-            if(comment == null)
-            {
-                validationResult.ErrorType = ServiceErrorType.NotFound;
-                validationResult.Errors.Add("Comment not found");
-                return validationResult;
-            }
-            var currentUserId = _currentUser.UserId;
-
-            if (!_currentUser.IsAdmin)
-            {
-                if (!currentUserId.HasValue)
-                {
-                    validationResult.ErrorType = ServiceErrorType.Unauthorized;
-                    validationResult.Errors.Add("User is not authenticated.");
-                    return validationResult;
-                }
-
-                if (comment.UserId != currentUserId.Value)
-                {
-                    validationResult.ErrorType = ServiceErrorType.Forbidden;
-                    validationResult.Errors.Add("You are not allowed to update this comment.");
-                    return validationResult;
-                }
-            }
-
-            comment.Content = commentDto.Content.Trim();
-
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-            validationResult.Success = true;
-
-            validationResult.Data = CommentMapper.ToResponseDto(comment);
-
-            return validationResult;
-        }
-
-        public async Task<ServiceResult> DeleteAsync(int id, CancellationToken cancellationToken = default)
-        {
-            var validationResult = new ServiceResult();
-
-            var comment = await _commentRepository.GetByIdAsync(id, cancellationToken);
-
-            if (comment == null)
-            {
-                validationResult.ErrorType = ServiceErrorType.NotFound;
-                validationResult.Errors.Add("Comment not found.");
-                return validationResult;
-            }
-
-            var currentUserId = _currentUser.UserId;
-
-            if (!_currentUser.IsAdmin)
-            {
-                if(!currentUserId.HasValue)
-                {
-                    validationResult.ErrorType = ServiceErrorType.Unauthorized;
-                    validationResult.Errors.Add("User is not authenticated.");
-                    return validationResult;
-                }
-
-                if(comment.UserId != currentUserId.Value)
-                {
-                    validationResult.ErrorType = ServiceErrorType.Forbidden;
-                    validationResult.Errors.Add("You are not allowed to delete this comment.");
-                    return validationResult;
-                }
-            }
-
-            _commentRepository.Delete(comment);
-
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-            validationResult.Success = true;
-            return validationResult;
-        }
-
-        public async Task<ServiceResult<CommentResponseDto>> GetByIdAsync(int id, CancellationToken cancellationToken = default)
-        {
-            var validationResult = new ServiceResult<CommentResponseDto>();
-
-            var comment = await _commentRepository.GetByIdAsync(id, cancellationToken);
-
-            if (comment == null)
-            {
-                validationResult.ErrorType = ServiceErrorType.NotFound;
-                validationResult.Errors.Add("Comment not found.");
-                return validationResult;
-            }
-
-            if (!_currentUser.IsAdmin)
-            {
-                if (!_currentUser.UserId.HasValue)
-                {
-                    validationResult.ErrorType = ServiceErrorType.Unauthorized;
-                    validationResult.Errors.Add("User is not authenticated.");
-                    return validationResult;
-                }
-
-                var canAccess = await _taskRepository.CanUserAccessTaskAsync(
-                    comment.TaskId,
-                    _currentUser.UserId.Value,
-                    cancellationToken);
-
-                if (!canAccess)
-                {
-                    validationResult.ErrorType = ServiceErrorType.Forbidden;
-                    validationResult.Errors.Add("You are not allowed to view this comment.");
-                    return validationResult;
-                }
-            }
-
-            validationResult.Success = true;
-            validationResult.Data = CommentMapper.ToResponseDto(comment);
-
-            return validationResult;
-        }
-
-        public async Task<ServiceResult<PagedResultDto<CommentResponseDto>>> GetByTaskIdAsync(
-            int taskId,
-            PaginationQueryDto pagination,
-            CancellationToken cancellationToken = default)
-        {
-            var validationResult = new ServiceResult<PagedResultDto<CommentResponseDto>>();
-
-            var taskExists = await _taskRepository.ExistsAsync(taskId, cancellationToken);
-
-            if (!taskExists)
-            {
-                validationResult.ErrorType = ServiceErrorType.NotFound;
-                validationResult.Errors.Add("Task not found.");
-                return validationResult;
-            }
-
-            if (!_currentUser.IsAdmin)
-            {
-                if (!_currentUser.UserId.HasValue)
-                {
-                    validationResult.ErrorType = ServiceErrorType.Unauthorized;
-                    validationResult.Errors.Add("User is not authenticated.");
-                    return validationResult;
-                }
-
-                var canAccess = await _taskRepository.CanUserAccessTaskAsync(
-                    taskId,
-                    _currentUser.UserId.Value,
-                    cancellationToken);
-
-                if (!canAccess)
-                {
-                    validationResult.ErrorType = ServiceErrorType.Forbidden;
-                    validationResult.Errors.Add("You are not allowed to view comments for this task.");
-                    return validationResult;
-                }
-            }
-
-            validationResult.Success = true;
-            validationResult.Data = await _commentRepository.GetPagedAsync(
-                pagination,
-                taskId,
-                cancellationToken);
-
-            return validationResult;
-        }
-
-        public async Task<PagedResultDto<CommentResponseDto>> ListAllAsync(
-            PaginationQueryDto pagination,
-            CancellationToken cancellationToken = default)
-        {
-            return await _commentRepository.GetPagedAsync(pagination, cancellationToken: cancellationToken);
-        }
-
-
-        public async Task<PagedResultDto<CommentResponseDto>> GetAllProjectedAsync(
-            PaginationQueryDto pagination,
-            CancellationToken cancellationToken = default)
-        {
-            return await _commentRepository.GetPagedAsync(pagination, cancellationToken: cancellationToken);
-        }
-
+            UserId = currentUser.UserId.Value, TaskId = dto.TaskId,
+            Content = dto.Content.Trim(), CreatedAt = DateTime.UtcNow
+        };
+        await using var transaction = await unitOfWork.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+        comments.Create(comment);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        audit.Record("Comment.Created", "Comment", comment.Id, task.ProjectId,
+            new { comment.TaskId, comment.UserId });
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        result.Success = true;
+        result.Data = CommentMapper.ToResponseDto(comment);
+        return result;
     }
+
+    public async Task<ServiceResult<CommentResponseDto>> UpdateAsync(int id, UpdateCommentDto dto, CancellationToken cancellationToken = default)
+    {
+        var result = new ServiceResult<CommentResponseDto>();
+        var comment = await comments.GetByIdAsync(id, cancellationToken);
+        if (comment is null) return Fail(result, ServiceErrorType.NotFound, "Comment not found.");
+        if (comment.Task.Project.ArchivedAtUtc.HasValue) return Fail(result, ServiceErrorType.Conflict, "Comments in archived projects are read-only.");
+        if (!currentUser.IsAdmin && (!currentUser.UserId.HasValue || comment.UserId != currentUser.UserId.Value ||
+            !await permissions.HasAsync(currentUser.UserId.Value, comment.Task.ProjectId, ProjectPermissionKeys.CommentsUpdateOwn, cancellationToken)))
+            return Fail(result, currentUser.UserId.HasValue ? ServiceErrorType.Forbidden : ServiceErrorType.Unauthorized,
+                "You can only edit your own comments when your project role allows it.");
+
+        comment.Content = dto.Content.Trim();
+        audit.Record("Comment.Updated", "Comment", id, comment.Task.ProjectId,
+            new { comment.TaskId, comment.UserId, ContentChanged = true });
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        result.Success = true;
+        result.Data = CommentMapper.ToResponseDto(comment);
+        return result;
+    }
+
+    public async Task<ServiceResult> DeleteAsync(int id, CancellationToken cancellationToken = default)
+    {
+        var result = new ServiceResult();
+        var comment = await comments.GetByIdAsync(id, cancellationToken);
+        if (comment is null) return Fail(result, ServiceErrorType.NotFound, "Comment not found.");
+        if (comment.Task.Project.ArchivedAtUtc.HasValue) return Fail(result, ServiceErrorType.Conflict, "Comments in archived projects are read-only.");
+        if (!currentUser.IsAdmin && (!currentUser.UserId.HasValue || comment.UserId != currentUser.UserId.Value ||
+            !await permissions.HasAsync(currentUser.UserId.Value, comment.Task.ProjectId, ProjectPermissionKeys.CommentsDeleteOwn, cancellationToken)))
+            return Fail(result, currentUser.UserId.HasValue ? ServiceErrorType.Forbidden : ServiceErrorType.Unauthorized,
+                "You can only delete your own comments when your project role allows it.");
+
+        comments.Delete(comment);
+        audit.Record("Comment.Deleted", "Comment", id, comment.Task.ProjectId,
+            new { comment.TaskId, comment.UserId });
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        result.Success = true;
+        return result;
+    }
+
+    public async Task<ServiceResult<CommentResponseDto>> GetByIdAsync(int id, CancellationToken cancellationToken = default)
+    {
+        var result = new ServiceResult<CommentResponseDto>();
+        var comment = await comments.GetByIdAsync(id, cancellationToken);
+        if (comment is null) return Fail(result, ServiceErrorType.NotFound, "Comment not found.");
+        if (!currentUser.IsAdmin && (!currentUser.UserId.HasValue ||
+            !await permissions.HasAsync(currentUser.UserId.Value, comment.Task.ProjectId, ProjectPermissionKeys.CommentsRead, cancellationToken)))
+            return Fail(result, currentUser.UserId.HasValue ? ServiceErrorType.Forbidden : ServiceErrorType.Unauthorized,
+                "You do not have permission to view this comment.");
+        result.Success = true;
+        result.Data = CommentMapper.ToResponseDto(comment);
+        return result;
+    }
+
+    public async Task<ServiceResult<PagedResultDto<CommentResponseDto>>> GetByTaskIdAsync(int taskId, PaginationQueryDto pagination, CancellationToken cancellationToken = default)
+    {
+        var result = new ServiceResult<PagedResultDto<CommentResponseDto>>();
+        var task = await tasks.FindByIDAsync(taskId, cancellationToken);
+        if (task is null) return Fail(result, ServiceErrorType.NotFound, "Task not found.");
+        if (!currentUser.IsAdmin && (!currentUser.UserId.HasValue ||
+            !await permissions.HasAsync(currentUser.UserId.Value, task.ProjectId, ProjectPermissionKeys.CommentsRead, cancellationToken)))
+            return Fail(result, currentUser.UserId.HasValue ? ServiceErrorType.Forbidden : ServiceErrorType.Unauthorized,
+                "You do not have permission to view this task's comments.");
+        result.Data = await comments.GetPagedAsync(pagination, taskId, cancellationToken);
+        result.Success = true;
+        return result;
+    }
+
+    public Task<PagedResultDto<CommentResponseDto>> ListAllAsync(PaginationQueryDto pagination, CancellationToken cancellationToken = default)
+        => comments.GetPagedAsync(pagination, cancellationToken: cancellationToken);
+
+    public Task<PagedResultDto<CommentResponseDto>> GetAllProjectedAsync(PaginationQueryDto pagination, CancellationToken cancellationToken = default)
+        => comments.GetPagedAsync(pagination, cancellationToken: cancellationToken);
+
+    private static ServiceResult Fail(ServiceResult result, ServiceErrorType error, string message)
+    { result.ErrorType = error; result.Errors.Add(message); return result; }
+    private static ServiceResult<T> Fail<T>(ServiceResult<T> result, ServiceErrorType error, string message)
+    { result.ErrorType = error; result.Errors.Add(message); return result; }
 }

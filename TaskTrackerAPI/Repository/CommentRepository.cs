@@ -25,6 +25,7 @@ namespace TaskTrackerAPI.Repository
         {
            return await _context.Comments
 
+                .Include(c => c.Task).ThenInclude(t => t.Project)
                 .FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
         }
 

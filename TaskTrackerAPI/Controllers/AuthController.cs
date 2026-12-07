@@ -46,7 +46,7 @@ namespace TaskTrackerAPI.Controllers
             CancellationToken cancellationToken)
         {
             if (!_currentUser.UserId.HasValue)
-                return Unauthorized();
+                return UnauthorizedError();
 
             var result = await _authService.SetupTwoFactorAsync(
                 _currentUser.UserId.Value,
@@ -60,6 +60,16 @@ namespace TaskTrackerAPI.Controllers
         }
 
         [Authorize]
+        [HttpGet("two-factor/status")]
+        public async Task<IActionResult> GetTwoFactorStatus(CancellationToken cancellationToken)
+        {
+            if (!_currentUser.UserId.HasValue) return UnauthorizedError();
+            var result = await _authService.GetTwoFactorStatusAsync(_currentUser.UserId.Value, cancellationToken);
+            if (!result.Success) return HandleError(result);
+            return Ok(result);
+        }
+
+        [Authorize]
         [HttpPost("two-factor/enable")]
         [EnableRateLimiting("AuthPolicy")]
         public async Task<IActionResult> EnableTwoFactor(
@@ -67,7 +77,7 @@ namespace TaskTrackerAPI.Controllers
             CancellationToken cancellationToken)
         {
             if (!_currentUser.UserId.HasValue)
-                return Unauthorized();
+                return UnauthorizedError();
 
             var result = await _authService.EnableTwoFactorAsync(
                 _currentUser.UserId.Value,
@@ -88,7 +98,7 @@ namespace TaskTrackerAPI.Controllers
             CancellationToken cancellationToken)
         {
             if (!_currentUser.UserId.HasValue)
-                return Unauthorized();
+                return UnauthorizedError();
 
             var result = await _authService.DisableTwoFactorAsync(
                 _currentUser.UserId.Value,
@@ -116,6 +126,25 @@ namespace TaskTrackerAPI.Controllers
                 return HandleError(result);
 
             return Ok(result);
+        }
+
+        [AllowAnonymous]
+        [EnableRateLimiting("AuthPolicy")]
+        [HttpPost("forgot-password")]
+        public async Task<IActionResult> ForgotPassword(ForgotPasswordDto request, CancellationToken cancellationToken)
+        {
+            var result = await _authService.ForgotPasswordAsync(request, cancellationToken);
+            return Ok(result);
+        }
+
+        [AllowAnonymous]
+        [EnableRateLimiting("AuthPolicy")]
+        [HttpPost("reset-password")]
+        public async Task<IActionResult> ResetPassword(ResetPasswordDto request, CancellationToken cancellationToken)
+        {
+            var result = await _authService.ResetPasswordAsync(request, cancellationToken);
+            if (!result.Success) return HandleError(result);
+            return Ok(SuccessResult());
         }
     }
 }

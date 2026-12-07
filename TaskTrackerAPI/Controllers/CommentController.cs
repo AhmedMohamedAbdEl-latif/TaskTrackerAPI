@@ -18,7 +18,7 @@ namespace TaskTrackerAPI.Controllers
             commentService = _commentService;
         }
         // GET: api/comments
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "SuperAdmin")]
         [HttpGet]
         public async Task<IActionResult> GetAllComments(
             [FromQuery] PaginationQueryDto pagination,
@@ -29,7 +29,7 @@ namespace TaskTrackerAPI.Controllers
             return Ok(SuccessResult(comments));
         }
         // GET: api/comments/projected
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "SuperAdmin")]
         [HttpGet("projected")]
         public async Task<IActionResult> GetAllProjected(
             [FromQuery] PaginationQueryDto pagination,

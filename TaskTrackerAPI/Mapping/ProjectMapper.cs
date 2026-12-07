@@ -8,7 +8,8 @@
             {
                 Id = project.Id,
                 Name = project.Name,
-                OwnerId = project.OwnerId
+                OwnerId = project.Participants.FirstOrDefault(p => p.IsOwner)?.UserId ?? 0,
+                IsArchived = project.ArchivedAtUtc.HasValue
             };
         }
     }

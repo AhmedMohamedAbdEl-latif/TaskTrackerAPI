@@ -80,7 +80,8 @@ namespace TaskTrackerAPI.Repository
                     Id = u.Id,
                     Name = u.Name,
                     Email = u.Email,
-                    Role = u.Role
+                    IsSuperAdmin = u.IsSuperAdmin,
+                    IsActive = u.IsActive
                 })
                 .ToListAsync(cancellationToken);
         }
@@ -97,7 +98,8 @@ namespace TaskTrackerAPI.Repository
                     Id = u.Id,
                     Name = u.Name,
                     Email = u.Email,
-                    Role = u.Role
+                    IsSuperAdmin = u.IsSuperAdmin,
+                    IsActive = u.IsActive
                 })
                 .ToPagedResultAsync(pagination, cancellationToken);
         }
@@ -120,11 +122,11 @@ namespace TaskTrackerAPI.Repository
                 cancellationToken);
         }
 
-        public async Task<int> CountAdminAsync(
+        public async Task<int> CountSuperAdminAsync(
             CancellationToken cancellationToken = default)
         {
             return await _context.Users.CountAsync(
-                u => u.Role == UserRole.Admin,
+                u => u.IsSuperAdmin && u.IsActive,
                 cancellationToken);
         }
 

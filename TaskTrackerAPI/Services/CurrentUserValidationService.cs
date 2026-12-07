@@ -33,11 +33,14 @@ namespace TaskTrackerAPI.Services
             {
                 return false;
             }
-
-            if (!Enum.IsDefined(user.Role))
+            if (!user.IsActive)
             {
                 return false;
             }
+
+            var tokenStamp = principal.FindFirst("security_stamp")?.Value;
+            if (string.IsNullOrWhiteSpace(tokenStamp) || tokenStamp != user.SecurityStamp)
+                return false;
 
             if (principal.Identity is not ClaimsIdentity identity)
             {
@@ -53,7 +56,8 @@ namespace TaskTrackerAPI.Services
                 identity.RemoveClaim(claim);
             }
 
-            identity.AddClaim(new Claim(ClaimTypes.Role, user.Role.ToString()));
+            if (user.IsSuperAdmin)
+                identity.AddClaim(new Claim(ClaimTypes.Role, "SuperAdmin"));
 
             return true;
         }

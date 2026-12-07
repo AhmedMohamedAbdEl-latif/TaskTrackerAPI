@@ -89,9 +89,12 @@ namespace TaskTrackerAPI
 
             var app = builder.Build();
 
-            await using (var scope = app.Services.CreateAsyncScope())
+            var skipSeederForDevelopmentTests = builder.Environment.IsDevelopment() &&
+                builder.Configuration.GetValue<bool>("Testing:SkipDatabaseSeeder");
+            if (!skipSeederForDevelopmentTests)
             {
-                await scope.ServiceProvider.GetRequiredService<Services.Auth.AdminBootstrapper>()
+                await using var scope = app.Services.CreateAsyncScope();
+                await scope.ServiceProvider.GetRequiredService<Services.Auth.DatabaseSeeder>()
                     .RunAsync();
             }
 

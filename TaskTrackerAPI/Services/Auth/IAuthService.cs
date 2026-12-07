@@ -6,6 +6,9 @@ namespace TaskTrackerAPI.Services.Auth
     {
         Task<ServiceResult> RegisterAsync(RegisterDto registerDto, CancellationToken cancellationToken);
 
+        Task<ServiceResult<string>> ForgotPasswordAsync(ForgotPasswordDto request, CancellationToken cancellationToken = default);
+        Task<ServiceResult> ResetPasswordAsync(ResetPasswordDto request, CancellationToken cancellationToken = default);
+
         Task<ServiceResult<string>> LoginAsync(
             LoginDto loginDto,
             CancellationToken cancellationToken = default);
@@ -29,5 +32,7 @@ namespace TaskTrackerAPI.Services.Auth
             int userId,
             string code,
             CancellationToken cancellationToken = default);
+
+        Task<ServiceResult<bool>> GetTwoFactorStatusAsync(int userId, CancellationToken cancellationToken = default);
     }
 }

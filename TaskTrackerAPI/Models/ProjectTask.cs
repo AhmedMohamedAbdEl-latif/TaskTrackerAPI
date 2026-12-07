@@ -11,7 +11,8 @@ namespace TaskTrackerAPI.Models
         public string Title { get; set; } = string.Empty;
         [MaxLength(500)]
         public string Description { get; set; } = string.Empty;
-        public DateTime DueDate { get; set; }
+        // A task due date is a calendar date, not a timestamp in a time zone.
+        public DateOnly DueDate { get; set; }
         public TaskStatus Status { get; set; }
         [ForeignKey("Project")]
         public int ProjectId { get; set; }
@@ -25,6 +26,7 @@ namespace TaskTrackerAPI.Models
     {
         ToDo = 1,
         InProgress = 2,
-        Done = 3
+        Done = 3,
+        Cancelled = 4
     }
 }

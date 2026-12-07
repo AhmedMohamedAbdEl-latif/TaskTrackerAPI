@@ -19,9 +19,9 @@ try
     if (string.IsNullOrWhiteSpace(connectionString))
         throw new InvalidOperationException("ConnectionStrings:TaskTrackerDatabase was not found in the API configuration or environment variables.");
 
-    Console.WriteLine("Admin password reset utility");
-    Console.WriteLine("This updates only the password hash for one existing Admin. Other account data is preserved.");
-    Console.Write("Admin email: ");
+    Console.WriteLine("SuperAdmin password reset utility");
+    Console.WriteLine("This updates only the password hash for one existing SuperAdmin. Other account data is preserved.");
+    Console.Write("SuperAdmin email: ");
     var email = Console.ReadLine()?.Trim().ToLowerInvariant();
     if (string.IsNullOrWhiteSpace(email))
         throw new InvalidOperationException("An email address is required.");
@@ -33,9 +33,9 @@ try
     await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 
     var admin = await db.Users.SingleOrDefaultAsync(
-        user => user.Email == email && user.Role == UserRole.Admin);
+        user => user.Email == email && user.IsSuperAdmin && user.IsActive);
     if (admin is null)
-        throw new InvalidOperationException("No Admin account with that exact email was found. No data was changed.");
+        throw new InvalidOperationException("No active SuperAdmin account with that exact email was found. No data was changed.");
 
     Console.WriteLine($"Target account: {admin.Email} (ID {admin.Id})");
     Console.Write("Type RESET to confirm: ");
@@ -50,6 +50,7 @@ try
         throw new InvalidOperationException("Password must be between 12 and 128 characters. No data was changed.");
 
     admin.PasswordHash = new PasswordHasher<User>().HashPassword(admin, password);
+    admin.SecurityStamp = Guid.NewGuid().ToString("N");
     await db.SaveChangesAsync();
     await transaction.CommitAsync();
 

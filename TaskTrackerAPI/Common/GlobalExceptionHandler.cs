@@ -52,6 +52,16 @@ namespace TaskTrackerAPI.Common
                 errorType = ServiceErrorType.Conflict;
                 message = "This email address already exists.";
             }
+            else if (exception is DbUpdateException uniqueConstraintException &&
+                     IsUniqueConstraintException(uniqueConstraintException))
+            {
+                _logger.LogWarning(
+                    uniqueConstraintException,
+                    "A database uniqueness rule rejected the requested change.");
+                statusCode = StatusCodes.Status409Conflict;
+                errorType = ServiceErrorType.Conflict;
+                message = "The operation conflicts with an existing record. Refresh the data and try again.";
+            }
             else if (exception is DbUpdateException foreignKeyException &&
                      IsForeignKeyConstraintException(foreignKeyException))
             {
@@ -102,6 +112,11 @@ namespace TaskTrackerAPI.Common
         public static bool IsForeignKeyConstraintException(DbUpdateException exception)
         {
             return exception.GetBaseException() is SqlException { Number: 547 };
+        }
+
+        public static bool IsUniqueConstraintException(DbUpdateException exception)
+        {
+            return exception.GetBaseException() is SqlException { Number: 2601 or 2627 };
         }
     }
 }

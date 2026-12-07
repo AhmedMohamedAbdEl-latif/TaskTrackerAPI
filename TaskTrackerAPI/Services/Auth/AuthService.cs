@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Data;
+using Microsoft.EntityFrameworkCore;
 using TaskTrackerAPI.DTO.Auth;
 
 namespace TaskTrackerAPI.Services.Auth
@@ -16,13 +17,21 @@ namespace TaskTrackerAPI.Services.Auth
         private readonly ILoginAttemptService _loginAttemptService;
         private readonly IUnitOfWork _unitOfWork;
         private readonly IDataProtector _twoFactorProtector;
+        private readonly TaskTrackerContext _context;
+        private readonly IEmailSender _emailSender;
+        private readonly IConfiguration _configuration;
+        private readonly IAuditLogWriter _audit;
         public AuthService(
             IUserRepository userRepository,
             PasswordHasher<User> passwordHasher,
             IJwtService jwtService,
             ILoginAttemptService loginAttemptService,
             IUnitOfWork unitOfWork,
-            IDataProtectionProvider dataProtectionProvider
+            IDataProtectionProvider dataProtectionProvider,
+            TaskTrackerContext context,
+            IEmailSender emailSender,
+            IConfiguration configuration,
+            IAuditLogWriter audit
 
             )
         {
@@ -31,6 +40,10 @@ namespace TaskTrackerAPI.Services.Auth
             _jwtService = jwtService;
             _loginAttemptService = loginAttemptService;
             _unitOfWork = unitOfWork;
+            _context = context;
+            _emailSender = emailSender;
+            _configuration = configuration;
+            _audit = audit;
             _twoFactorProtector = dataProtectionProvider.CreateProtector(
                 "TaskTrackerAPI.TwoFactorSecret.v1");
         }
@@ -82,6 +95,14 @@ namespace TaskTrackerAPI.Services.Auth
                 validationResult.ErrorType = ServiceErrorType.Unauthorized;
                 validationResult.Errors.Add("Invalid email or password.");
 
+                return validationResult;
+            }
+
+            if (!user.IsActive)
+            {
+                await _loginAttemptService.RecordFailedAttemptAsync(lockoutIdentity, operationId, cancellationToken);
+                validationResult.ErrorType = ServiceErrorType.Unauthorized;
+                validationResult.Errors.Add("Invalid email or password.");
                 return validationResult;
             }
 
@@ -220,6 +241,7 @@ namespace TaskTrackerAPI.Services.Auth
 
             var secret = TotpAuthenticator.CreateSecret();
             user.TwoFactorSecretProtected = _twoFactorProtector.Protect(secret);
+            _audit.Record("Auth.TwoFactorSetupStarted", "User", userId);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
 
             result.Success = true;
@@ -311,6 +333,8 @@ namespace TaskTrackerAPI.Services.Auth
                 .ToList();
             user.TwoFactorRecoveryCodeHashesJson = JsonSerializer.Serialize(
                 recoveryCodes.Select(HashRecoveryCode));
+            _audit.Record("Auth.TwoFactorEnabled", "User", userId,
+                details: new { RecoveryCodeCount = recoveryCodes.Count });
             await _unitOfWork.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             result.Success = true;
@@ -380,9 +404,18 @@ namespace TaskTrackerAPI.Services.Auth
             user.TwoFactorEnabled = false;
             user.TwoFactorSecretProtected = null;
             user.TwoFactorRecoveryCodeHashesJson = null;
+            _audit.Record("Auth.TwoFactorDisabled", "User", userId);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
             result.Success = true;
             return result;
+        }
+
+        public async Task<ServiceResult<bool>> GetTwoFactorStatusAsync(int userId, CancellationToken cancellationToken = default)
+        {
+            var user = await _userRepository.FindByIDAsync(userId, cancellationToken);
+            if (user is null || !user.IsActive)
+                return new ServiceResult<bool> { ErrorType = ServiceErrorType.NotFound, Errors = { "User not found." } };
+            return new ServiceResult<bool> { Success = true, Data = user.TwoFactorEnabled };
         }
 
         private async Task<bool> TryConsumeRecoveryCodeAsync(
@@ -475,20 +508,98 @@ namespace TaskTrackerAPI.Services.Auth
             {
                 Name = registerDto.Name.Trim(),
                 Email = normalizedEmail,
-                Role = UserRole.User
+                IsActive = true,
+                IsSuperAdmin = false
             };
 
             user.PasswordHash = _passwordHasher.HashPassword(
                 user,
                 registerDto.Password);
 
+            await using var transaction = await _unitOfWork.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
             _userRepository.Create(user);
-
             await _unitOfWork.SaveChangesAsync(cancellationToken);
+            _audit.Record("User.Registered", "User", user.Id);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
 
             validationResult.Success = true;
 
             return validationResult;
+        }
+
+        public async Task<ServiceResult<string>> ForgotPasswordAsync(
+            ForgotPasswordDto request,
+            CancellationToken cancellationToken = default)
+        {
+            var result = new ServiceResult<string> { Success = true };
+            const string responseMessage = "If an active account matches that email, password reset instructions will be sent.";
+            result.Data = responseMessage;
+
+            var email = request.Email.Trim().ToLowerInvariant();
+            var user = await _context.Users.FirstOrDefaultAsync(
+                u => u.Email == email && u.IsActive, cancellationToken);
+            if (user is null) return result;
+
+            var randomToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+                .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            var tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(randomToken)));
+            var now = DateTime.UtcNow;
+            var lifetimeMinutes = int.TryParse(_configuration["PasswordReset:TokenLifetimeMinutes"], out var configuredMinutes)
+                ? Math.Clamp(configuredMinutes, 5, 120) : 30;
+            var resetToken = new PasswordResetToken
+            {
+                UserId = user.Id,
+                TokenHash = tokenHash,
+                CreatedAtUtc = now,
+                ExpiresAtUtc = now.AddMinutes(lifetimeMinutes)
+            };
+            _context.PasswordResetTokens.Add(resetToken);
+            await _context.SaveChangesAsync(cancellationToken);
+
+            var body = $"A password reset was requested for your Task Tracker account.\n\n" +
+                       $"Use this one-time token with POST /api/auth/reset-password before {resetToken.ExpiresAtUtc:O}:\n" +
+                       $"{randomToken}\n\nIf you did not request this, ignore this email.";
+            var sent = await _emailSender.SendAsync(user.Email, "Task Tracker password reset", body, cancellationToken);
+            if (!sent)
+            {
+                resetToken.ExpiresAtUtc = DateTime.UtcNow;
+                await _context.SaveChangesAsync(cancellationToken);
+            }
+            return result;
+        }
+
+        public async Task<ServiceResult> ResetPasswordAsync(
+            ResetPasswordDto request,
+            CancellationToken cancellationToken = default)
+        {
+            var result = new ServiceResult();
+            var tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(request.Token.Trim())));
+            await using var transaction = await _unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            await _unitOfWork.AcquireApplicationLockAsync($"PasswordReset:{tokenHash}", cancellationToken);
+            var resetToken = await _context.PasswordResetTokens
+                .Include(t => t.User)
+                .FirstOrDefaultAsync(t => t.TokenHash == tokenHash, cancellationToken);
+            if (resetToken is null || resetToken.UsedAtUtc.HasValue || resetToken.ExpiresAtUtc <= DateTime.UtcNow ||
+                !resetToken.User.IsActive)
+            {
+                result.ErrorType = ServiceErrorType.Validation;
+                result.Errors.Add("The password reset token is invalid or expired.");
+                return result;
+            }
+
+            resetToken.UsedAtUtc = DateTime.UtcNow;
+            resetToken.User.PasswordHash = _passwordHasher.HashPassword(resetToken.User, request.NewPassword);
+            resetToken.User.SecurityStamp = Guid.NewGuid().ToString("N");
+            await _context.PasswordResetTokens.Where(t => t.UserId == resetToken.UserId && t.Id != resetToken.Id &&
+                    !t.UsedAtUtc.HasValue && t.ExpiresAtUtc > DateTime.UtcNow)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.ExpiresAtUtc, DateTime.UtcNow), cancellationToken);
+            _audit.Record("Auth.PasswordResetCompleted", "User", resetToken.UserId,
+                details: new { Method = "EmailToken" });
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            result.Success = true;
+            return result;
         }
     }
 }

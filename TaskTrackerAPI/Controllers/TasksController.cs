@@ -35,7 +35,7 @@ namespace TaskTrackerAPI.Controllers
             return Ok(result);
         }
 
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "SuperAdmin")]
         [HttpGet("projected")]
         public async Task<IActionResult> GetAllProjected(
             [FromQuery] PaginationQueryDto pagination,
@@ -45,7 +45,7 @@ namespace TaskTrackerAPI.Controllers
             return Ok(SuccessResult(tasks));
         }
 
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "SuperAdmin")]
         [HttpGet("stats")]
         public async Task<IActionResult> GetStats(CancellationToken cancellationToken)
         {
@@ -68,7 +68,7 @@ namespace TaskTrackerAPI.Controllers
             return Ok(result);
         }
 
-        [Authorize(Roles = "Admin")]
+        [Authorize(Roles = "SuperAdmin")]
         [HttpGet("paged")]
         public async Task<IActionResult> GetPaged(
             [FromQuery] PaginationQueryDto pagination,
@@ -121,6 +121,24 @@ namespace TaskTrackerAPI.Controllers
             if (!result.Success)
                 return HandleError(result);
 
+            return Ok(SuccessResult());
+        }
+
+        [Authorize]
+        [HttpPost("{Id}/cancel")]
+        public async Task<IActionResult> Cancel([Range(1, int.MaxValue)] int Id, CancellationToken cancellationToken)
+        {
+            var result = await _taskService.CancelAsync(Id, cancellationToken);
+            if (!result.Success) return HandleError(result);
+            return Ok(SuccessResult());
+        }
+
+        [Authorize]
+        [HttpPost("{Id}/reopen")]
+        public async Task<IActionResult> ReopenCancelled([Range(1, int.MaxValue)] int Id, CancellationToken cancellationToken)
+        {
+            var result = await _taskService.ReopenCancelledAsync(Id, cancellationToken);
+            if (!result.Success) return HandleError(result);
             return Ok(SuccessResult());
         }
 

@@ -17,14 +17,11 @@ namespace TaskTrackerAPI.Services
         Task<ServiceResult> DeleteAsync(
             int id,
             CancellationToken cancellationToken = default);
+        Task<ServiceResult> ReactivateAsync(int id, CancellationToken cancellationToken = default);
 
         Task<PagedResultDto<UserResponseDto>> GetAllProjectedAsync(
             PaginationQueryDto pagination,
             CancellationToken cancellationToken = default);
 
-        Task<ServiceResult<UserResponseDto>> UpdateRoleAsync(
-            int id,
-            UpdateUserRoleDto roleDto,
-            CancellationToken cancellationToken = default);
     }
 }

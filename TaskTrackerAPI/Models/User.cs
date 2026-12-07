@@ -14,7 +14,12 @@ namespace TaskTrackerAPI.Models
         [Required]
         public string Email { get; set; } = string.Empty;
 
-        public UserRole Role { get; set; } = UserRole.User;
+        public bool IsSuperAdmin { get; set; }
+        public bool IsActive { get; set; } = true;
+        public DateTime? DeactivatedAtUtc { get; set; }
+        public int? DeactivatedByUserId { get; set; }
+        [MaxLength(64)]
+        public string SecurityStamp { get; set; } = Guid.NewGuid().ToString("N");
 
         public bool TwoFactorEnabled { get; set; }
 
@@ -31,9 +36,4 @@ namespace TaskTrackerAPI.Models
         public string PasswordHash { get; set; } = string.Empty;
     }
 
-    public enum UserRole
-    {
-        User = 1,
-        Admin = 2
-    }
 }

@@ -14,7 +14,7 @@ namespace TaskTrackerAPI.Repository
             CancellationToken cancellationToken = default);
         Task<bool> HasAssignedTasksAsync(int userId, CancellationToken cancellationToken = default);
         Task<bool> HasCommentsAsync(int userId, CancellationToken cancellationToken = default);
-        Task<int> CountAdminAsync(CancellationToken cancellationToken = default);
+        Task<int> CountSuperAdminAsync(CancellationToken cancellationToken = default);
         Task<bool> TryMarkTwoFactorStepAsync(int userId, long timeStep, CancellationToken cancellationToken = default);
         void Update(User user);
         void Delete(User user);

@@ -14,7 +14,9 @@
                 DueDate = task.DueDate,
                 Status = task.Status,
                 ProjectId = task.ProjectId,
-                AssignedUserId = task.AssignedUserId
+                ProjectName = task.Project?.Name ?? string.Empty,
+                AssignedUserId = task.AssignedUserId,
+                AssignedUserName = task.AssignedUser?.Name ?? string.Empty
             };
         }
     }
