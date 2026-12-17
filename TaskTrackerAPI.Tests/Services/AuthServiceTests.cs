@@ -5,12 +5,15 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Configuration;
 using Moq;
 using TaskTrackerAPI.Common;
 using TaskTrackerAPI.DTO.Auth;
 using TaskTrackerAPI.Models;
 using TaskTrackerAPI.Repository;
+using TaskTrackerAPI.Services;
 using TaskTrackerAPI.Services.Auth;
 using TaskTrackerAPI.UnitOfWork;
 
@@ -39,7 +42,7 @@ namespace TaskTrackerAPI.Tests.Services
                 Id = UserId,
                 Name = "Test User",
                 Email = "test@example.com",
-                Role = UserRole.User
+                IsSuperAdmin = false,
             };
             _user.PasswordHash = _passwordHasher.HashPassword(_user, Password);
 
@@ -94,7 +97,13 @@ namespace TaskTrackerAPI.Tests.Services
                 _jwt.Object,
                 _loginAttempts.Object,
                 _unitOfWork.Object,
-                _protectionProvider);
+                _protectionProvider,
+                new TaskTrackerContext(new DbContextOptionsBuilder<TaskTrackerContext>()
+                    .UseSqlServer("Server=(localdb)\\MSSQLLocalDB;Database=TaskTrackerApiUnitTests;Trusted_Connection=True;TrustServerCertificate=True")
+                    .Options),
+                Mock.Of<IEmailSender>(),
+                new ConfigurationBuilder().Build(),
+                Mock.Of<IAuditLogWriter>());
         }
 
         [Fact]

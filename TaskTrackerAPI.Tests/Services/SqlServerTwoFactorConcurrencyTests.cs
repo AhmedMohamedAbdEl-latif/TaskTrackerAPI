@@ -6,11 +6,13 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Moq;
 using TaskTrackerAPI.Common;
 using TaskTrackerAPI.DTO.Auth;
 using TaskTrackerAPI.Models;
 using TaskTrackerAPI.Repository;
+using TaskTrackerAPI.Services;
 using TaskTrackerAPI.Services.Auth;
 
 namespace TaskTrackerAPI.Tests.Services;
@@ -204,7 +206,7 @@ public sealed class SqlServerTwoFactorConcurrencyTests : IAsyncLifetime
             {
                 Name = "Concurrency Test",
                 Email = "sql-concurrency@example.test",
-                Role = UserRole.User
+                IsSuperAdmin = false,
             };
             user.PasswordHash = _passwordHasher.HashPassword(user, Password);
             configure(user);
@@ -240,7 +242,11 @@ public sealed class SqlServerTwoFactorConcurrencyTests : IAsyncLifetime
                 jwt ?? Mock.Of<IJwtService>(),
                 attempts.Object,
                 new TaskTrackerAPI.UnitOfWork.UnitOfWork(context),
-                _dataProtectionProvider);
+                _dataProtectionProvider,
+                context,
+                Mock.Of<IEmailSender>(),
+                new ConfigurationBuilder().Build(),
+                Mock.Of<IAuditLogWriter>());
         }
 
         private async Task CreateAsync()

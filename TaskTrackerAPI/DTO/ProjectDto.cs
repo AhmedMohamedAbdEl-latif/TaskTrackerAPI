@@ -10,7 +10,7 @@ namespace TaskTrackerAPI.DTO
         [MaxLength(100)]
         public string Name { get; set; } = string.Empty;
 
-        //[Required(ErrorMessage = "Owner ID is required.")]
+        [Required(ErrorMessage = "A project owner is required.")]
         [Range(1, int.MaxValue)]
         public int OwnerId { get; set; }
     }

@@ -83,10 +83,8 @@ namespace TaskTrackerAPI.Services
 
             var currentUserId = _currentUser.UserId.Value;
 
-            var isProjectOwner = await _projectRepository.IsProjectOwnerAsync(project.Id, currentUserId, cancellationToken);
-
-            if (project.ArchivedAtUtc.HasValue || (!_currentUser.IsAdmin && (!isProjectOwner ||
-                !await _permissions.HasAsync(currentUserId, project.Id, ProjectPermissionKeys.TasksCreate, cancellationToken))))
+            if (project.ArchivedAtUtc.HasValue || (!_currentUser.IsAdmin &&
+                !await _permissions.HasAsync(currentUserId, project.Id, ProjectPermissionKeys.TasksCreate, cancellationToken)))
             {
                 validationResult.ErrorType = ServiceErrorType.Forbidden;
                 validationResult.Errors.Add("You are not allowed to create tasks in this project.");
@@ -163,7 +161,7 @@ namespace TaskTrackerAPI.Services
             if (task.Project.ArchivedAtUtc.HasValue)
                 return SetError(validationResult, ServiceErrorType.Conflict, "Tasks in archived projects are read-only.");
 
-            // Authorization: only Admin or Project Owner can delete.
+            // Authorization is based on the assigned project permission.
             if (!_currentUser.IsAdmin)
             {
                 var userId = _currentUser.UserId;
@@ -175,10 +173,9 @@ namespace TaskTrackerAPI.Services
                     return validationResult;
                 }
 
-                var isProjectOwner = await _projectRepository.IsProjectOwnerAsync(task.ProjectId, userId.Value, cancellationToken);
                 var canDelete = await _permissions.HasAsync(userId.Value, task.ProjectId, ProjectPermissionKeys.TasksDelete, cancellationToken);
 
-                if (!isProjectOwner || !canDelete)
+                if (!canDelete)
                 {
                     validationResult.ErrorType = ServiceErrorType.Forbidden;
                     validationResult.Errors.Add(
@@ -334,7 +331,17 @@ namespace TaskTrackerAPI.Services
 
                 accessibleUserId = _currentUser.UserId.Value;
                 var membership = await _projectRepository.GetActiveProjectIdForUserAsync(accessibleUserId.Value, cancellationToken);
-                if (!membership.HasValue || !await _permissions.HasAsync(accessibleUserId.Value, membership.Value, ProjectPermissionKeys.TasksRead, cancellationToken))
+                if (!membership.HasValue)
+                {
+                    validationResult.Data = new PagedResultDto<TaskResponseDto>
+                    {
+                        PageNumber = pagination.PageNumber,
+                        PageSize = pagination.PageSize
+                    };
+                    validationResult.Success = true;
+                    return validationResult;
+                }
+                if (!await _permissions.HasAsync(accessibleUserId.Value, membership.Value, ProjectPermissionKeys.TasksRead, cancellationToken))
                 {
                     validationResult.ErrorType = ServiceErrorType.Forbidden;
                     validationResult.Errors.Add("You do not have permission to view tasks.");
@@ -383,7 +390,17 @@ namespace TaskTrackerAPI.Services
             if (!_currentUser.IsAdmin)
             {
                 var membership = await _projectRepository.GetActiveProjectIdForUserAsync(requestedUserId, cancellationToken);
-                if (!membership.HasValue || !await _permissions.HasAsync(requestedUserId, membership.Value, ProjectPermissionKeys.TasksRead, cancellationToken))
+                if (!membership.HasValue)
+                {
+                    validationResult.Data = new PagedResultDto<TaskResponseDto>
+                    {
+                        PageNumber = pagination.PageNumber,
+                        PageSize = pagination.PageSize
+                    };
+                    validationResult.Success = true;
+                    return validationResult;
+                }
+                if (!await _permissions.HasAsync(requestedUserId, membership.Value, ProjectPermissionKeys.TasksRead, cancellationToken))
                 {
                     validationResult.ErrorType = ServiceErrorType.Forbidden;
                     validationResult.Errors.Add("You do not have permission to view these tasks.");
@@ -438,7 +455,17 @@ namespace TaskTrackerAPI.Services
                 }
 
                 var membership = await _projectRepository.GetActiveProjectIdForUserAsync(userId.Value, cancellationToken);
-                if (!membership.HasValue || !await _permissions.HasAsync(userId.Value, membership.Value, ProjectPermissionKeys.TasksRead, cancellationToken))
+                if (!membership.HasValue)
+                {
+                    validationResult.Data = new PagedResultDto<TaskResponseDto>
+                    {
+                        PageNumber = pagination.PageNumber,
+                        PageSize = pagination.PageSize
+                    };
+                    validationResult.Success = true;
+                    return validationResult;
+                }
+                if (!await _permissions.HasAsync(userId.Value, membership.Value, ProjectPermissionKeys.TasksRead, cancellationToken))
                 {
                     validationResult.ErrorType = ServiceErrorType.Forbidden;
                     validationResult.Errors.Add("You do not have permission to view tasks.");
@@ -471,12 +498,11 @@ namespace TaskTrackerAPI.Services
             }
 
             if (!_currentUser.UserId.HasValue || (!_currentUser.IsAdmin &&
-                (!await _projectRepository.IsProjectOwnerAsync(task.ProjectId, _currentUser.UserId.Value, cancellationToken) ||
-                 !await _permissions.HasAsync(_currentUser.UserId.Value, task.ProjectId, ProjectPermissionKeys.TasksEdit, cancellationToken))))
+                !await _permissions.HasAsync(_currentUser.UserId.Value, task.ProjectId, ProjectPermissionKeys.TasksEdit, cancellationToken)))
             {
                 validationResult.ErrorType = ServiceErrorType.Forbidden;
                 validationResult.Errors.Add(
-                    "Only the project owner or SuperAdmin can edit task details."
+                    "You do not have permission to edit task details."
                     );
                 return validationResult;
             }
@@ -580,11 +606,10 @@ namespace TaskTrackerAPI.Services
             }
 
             if (!_currentUser.UserId.HasValue || (!_currentUser.IsAdmin &&
-                (!await _projectRepository.IsProjectOwnerAsync(task.ProjectId, _currentUser.UserId.Value, cancellationToken) ||
-                 !await _permissions.HasAsync(_currentUser.UserId.Value, task.ProjectId, ProjectPermissionKeys.TasksChangeStatus, cancellationToken))))
+                !await _permissions.HasAsync(_currentUser.UserId.Value, task.ProjectId, ProjectPermissionKeys.TasksChangeStatus, cancellationToken)))
             {
                 validationResult.ErrorType = _currentUser.UserId.HasValue ? ServiceErrorType.Forbidden : ServiceErrorType.Unauthorized;
-                validationResult.Errors.Add("Only the project owner or SuperAdmin can update task status.");
+                validationResult.Errors.Add("You do not have permission to update task status.");
                 return validationResult;
             }
 
@@ -640,10 +665,9 @@ namespace TaskTrackerAPI.Services
             var task = await _taskRepository.FindByIDAsync(id, cancellationToken);
             if (task is null) return SetError(result, ServiceErrorType.NotFound, "Task not found.");
             if (!_currentUser.UserId.HasValue || (!_currentUser.IsAdmin &&
-                (!await _projectRepository.IsProjectOwnerAsync(task.ProjectId, _currentUser.UserId.Value, cancellationToken) ||
-                 !await _permissions.HasAsync(_currentUser.UserId.Value, task.ProjectId, ProjectPermissionKeys.TasksCancel, cancellationToken))))
+                !await _permissions.HasAsync(_currentUser.UserId.Value, task.ProjectId, ProjectPermissionKeys.TasksCancel, cancellationToken)))
                 return SetError(result, _currentUser.UserId.HasValue ? ServiceErrorType.Forbidden : ServiceErrorType.Unauthorized,
-                    "Only the project owner or SuperAdmin can cancel this task.");
+                    "You do not have permission to cancel this task.");
             if (task.Project.ArchivedAtUtc.HasValue)
                 return SetError(result, ServiceErrorType.Conflict, "Tasks in archived projects are read-only.");
             if (task.Status is not (ProjectTaskStatus.ToDo or ProjectTaskStatus.InProgress))
@@ -664,10 +688,9 @@ namespace TaskTrackerAPI.Services
             var task = await _taskRepository.FindByIDAsync(id, cancellationToken);
             if (task is null) return SetError(result, ServiceErrorType.NotFound, "Task not found.");
             if (!_currentUser.UserId.HasValue || (!_currentUser.IsAdmin &&
-                (!await _projectRepository.IsProjectOwnerAsync(task.ProjectId, _currentUser.UserId.Value, cancellationToken) ||
-                 !await _permissions.HasAsync(_currentUser.UserId.Value, task.ProjectId, ProjectPermissionKeys.TasksReopenCancelled, cancellationToken))))
+                !await _permissions.HasAsync(_currentUser.UserId.Value, task.ProjectId, ProjectPermissionKeys.TasksReopenCancelled, cancellationToken)))
                 return SetError(result, _currentUser.UserId.HasValue ? ServiceErrorType.Forbidden : ServiceErrorType.Unauthorized,
-                    "Only the project owner or SuperAdmin can reopen this task.");
+                    "You do not have permission to reopen this task.");
             if (task.Project.ArchivedAtUtc.HasValue)
                 return SetError(result, ServiceErrorType.Conflict, "Tasks in archived projects are read-only.");
             if (task.Status != ProjectTaskStatus.Cancelled)

@@ -28,6 +28,7 @@ namespace TaskTrackerAPI.Tests.Helpers
                 {
                     ["ConnectionStrings:TaskTrackerDatabase"] =
                         "Server=127.0.0.1,1;Database=TaskTrackerApiTests;User Id=test;Password=test;Encrypt=False;Connect Timeout=1",
+                    ["Testing:SkipDatabaseSeeder"] = "true",
                     ["AdminBootstrap:Name"] = string.Empty,
                     ["AdminBootstrap:Email"] = string.Empty,
                     ["AdminBootstrap:Password"] = string.Empty,

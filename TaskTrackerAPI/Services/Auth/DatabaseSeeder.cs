@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
 namespace TaskTrackerAPI.Services.Auth;
@@ -21,6 +22,35 @@ public sealed class DatabaseSeeder(
                               string.IsNullOrWhiteSpace(name) || password.Length < 12))
             throw new InvalidOperationException("Configure AdminBootstrap:Name, Email, and a Password of at least 12 characters, or omit all three.");
 
+        const int maxAttempts = 6;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await SeedOnceAsync(email, password, name, noCredentials, cancellationToken);
+                return;
+            }
+            // EF Core wraps transient SQL connection failures in InvalidOperationException
+            // when retry-on-failure is not globally enabled (the seeder owns a transaction).
+            // Inspect the inner exception so the startup retry loop can handle Azure SQL 40613.
+            catch (Exception exception) when (attempt < maxAttempts && IsTransient(exception))
+            {
+                var delay = TimeSpan.FromSeconds(Math.Min(attempt * 10, 30));
+                logger.LogWarning(exception,
+                    "Azure SQL was temporarily unavailable during startup. Retrying database seeding in {DelaySeconds} seconds (attempt {Attempt} of {MaxAttempts}).",
+                    delay.TotalSeconds, attempt + 1, maxAttempts);
+                await Task.Delay(delay, cancellationToken);
+            }
+        }
+    }
+
+    private async Task SeedOnceAsync(
+        string? email,
+        string? password,
+        string? name,
+        bool noCredentials,
+        CancellationToken cancellationToken)
+    {
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         await db.Database.ExecuteSqlRawAsync(@"
@@ -56,6 +86,7 @@ public sealed class DatabaseSeeder(
             db.Roles.Add(memberRole);
             await db.SaveChangesAsync(cancellationToken);
         }
+        await SyncSystemRolePermissionsAsync(db, memberRole, defaultKeys, cancellationToken);
 
         var ownerRole = await db.Roles.FirstOrDefaultAsync(r => r.NormalizedName == "PROJECT OWNER", cancellationToken);
         if (ownerRole is null)
@@ -70,6 +101,8 @@ public sealed class DatabaseSeeder(
             db.Roles.Add(ownerRole);
             await db.SaveChangesAsync(cancellationToken);
         }
+        var ownerPermissionKeys = await db.Permissions.Select(p => p.Key).ToListAsync(cancellationToken);
+        await SyncSystemRolePermissionsAsync(db, ownerRole, ownerPermissionKeys, cancellationToken);
 
         await db.ProjectParticipants.Where(m => m.IsActive && !m.RoleId.HasValue && !m.IsOwner)
             .ExecuteUpdateAsync(setters => setters.SetProperty(m => m.RoleId, memberRole.Id), cancellationToken);
@@ -100,5 +133,41 @@ public sealed class DatabaseSeeder(
         await db.SaveChangesAsync(cancellationToken);
         logger.LogWarning("Created the initial SuperAdmin account {Email}. Remove AdminBootstrap credentials from configuration.", email);
         await tx.CommitAsync(cancellationToken);
+    }
+
+    private static async Task SyncSystemRolePermissionsAsync(
+        TaskTrackerContext db,
+        AccessRole role,
+        IReadOnlyCollection<string> permissionKeys,
+        CancellationToken cancellationToken)
+    {
+        var targetIds = await db.Permissions.AsNoTracking()
+            .Where(permission => permissionKeys.Contains(permission.Key))
+            .Select(permission => permission.Id)
+            .ToListAsync(cancellationToken);
+        var targetIdSet = targetIds.ToHashSet();
+        var current = await db.RolePermissions
+            .Where(link => link.RoleId == role.Id)
+            .ToListAsync(cancellationToken);
+
+        db.RolePermissions.RemoveRange(current.Where(link => !targetIdSet.Contains(link.PermissionId)));
+        var currentIds = current.Select(link => link.PermissionId).ToHashSet();
+        db.RolePermissions.AddRange(targetIds.Where(id => !currentIds.Contains(id))
+            .Select(id => new RolePermission { RoleId = role.Id, PermissionId = id }));
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private static bool IsTransient(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sqlException &&
+                sqlException.Number is -2 or 40613 or 40197 or 40501 or 10928 or 10929)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

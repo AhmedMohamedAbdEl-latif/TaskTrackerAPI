@@ -25,13 +25,11 @@ public static class ProjectPermissionKeys
     public const string TasksReopenCancelled = "Tasks.ReopenCancelled";
     public const string TasksDelete = "Tasks.Delete";
 
-    // These capabilities remain exclusive to the project owner. Keeping this list
-    // centralized prevents a custom member role from bypassing the business rules.
+    // Ownership and project administration stay distinct from assignable work permissions.
     public static readonly IReadOnlySet<string> OwnerOnly = new HashSet<string>(StringComparer.Ordinal)
     {
-        AuditRead, ProjectsUpdate, ProjectsArchive, ProjectsRestore, ProjectsTransferOwnership,
-        MembersManage, MembersAssignRole, TasksCreate, TasksEdit, TasksAssign,
-        TasksChangeStatus, TasksCancel, TasksReopenCancelled, TasksDelete
+        ProjectsArchive, ProjectsRestore, ProjectsTransferOwnership,
+        MembersManage, MembersAssignRole
     };
 
     public static bool IsOwnerOnly(string key) => OwnerOnly.Contains(key);

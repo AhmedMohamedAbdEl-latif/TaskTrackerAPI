@@ -18,9 +18,10 @@ public sealed class ProjectService(
         if (!currentUser.IsAuthenticated || !currentUser.UserId.HasValue)
             return Fail(result, ServiceErrorType.Unauthorized, "User is not authenticated.");
 
-        var ownerId = currentUser.IsAdmin ? dto.OwnerId : currentUser.UserId.Value;
-        if (!currentUser.IsAdmin && dto.OwnerId != ownerId)
-            return Fail(result, ServiceErrorType.Forbidden, "You can only create a project for yourself.");
+        if (!currentUser.IsAdmin)
+            return Fail(result, ServiceErrorType.Forbidden, "Only a SuperAdmin can create a project and assign its owner.");
+
+        var ownerId = dto.OwnerId;
 
         var owner = await userRepository.FindByIDAsync(ownerId, cancellationToken);
         if (owner is null || !owner.IsActive)
@@ -196,9 +197,9 @@ public sealed class ProjectService(
         var result = new ServiceResult<List<UserResponseDto>>();
         if (!await context.Projects.AnyAsync(p => p.Id == projectId && p.ArchivedAtUtc == null, cancellationToken))
             return Fail(result, ServiceErrorType.NotFound, "Active project not found.");
-        if (!await CanManageProjectAsync(projectId, ProjectPermissionKeys.MembersManage, cancellationToken))
+        if (!currentUser.IsAdmin)
             return Fail(result, currentUser.UserId.HasValue ? ServiceErrorType.Forbidden : ServiceErrorType.Unauthorized,
-                "You cannot manage members in this project.");
+                "Only a SuperAdmin can add users to a project and assign their initial role.");
 
         result.Data = await context.Users.AsNoTracking()
             .Where(user => user.IsActive && !user.IsSuperAdmin &&
@@ -244,7 +245,9 @@ public sealed class ProjectService(
             OwnerId = await context.ProjectParticipants.Where(m => m.ProjectId == projectId && m.IsOwner && m.IsActive)
                 .Select(m => m.UserId).FirstOrDefaultAsync(cancellationToken),
             IsOwner = await projectRepository.IsProjectOwnerAsync(projectId, userId, cancellationToken),
-            PermissionKeys = await permissions.GetGrantedAsync(userId, projectId, cancellationToken)
+            PermissionKeys = currentUser.IsAdmin
+                ? await context.Permissions.AsNoTracking().Select(permission => permission.Key).ToListAsync(cancellationToken)
+                : await permissions.GetGrantedAsync(userId, projectId, cancellationToken)
         };
         result.Success = true;
         return result;
@@ -256,26 +259,19 @@ public sealed class ProjectService(
         var project = await projectRepository.FindByIDAsync(projectId, cancellationToken);
         if (project is null || project.ArchivedAtUtc.HasValue)
             return Fail(result, ServiceErrorType.NotFound, "Active project not found.");
-        if (!await CanManageProjectAsync(projectId, ProjectPermissionKeys.MembersManage, cancellationToken))
+        if (!currentUser.IsAdmin)
             return Fail(result, currentUser.UserId.HasValue ? ServiceErrorType.Forbidden : ServiceErrorType.Unauthorized,
-                "Only the project owner or SuperAdmin can manage project members.");
+                "Only a SuperAdmin can add users to a project and assign their initial role.");
         var user = await userRepository.FindByIDAsync(dto.UserId, cancellationToken);
         if (user is null || !user.IsActive)
             return Fail(result, ServiceErrorType.NotFound, "An active user was not found.");
         if (!await projectRepository.IsUserAvailableForProjectAsync(dto.UserId, cancellationToken))
             return Fail(result, ServiceErrorType.Conflict, "User is already associated with an active project.");
 
-        var role = dto.RoleId.HasValue
-            ? await context.Roles.Include(r => r.RolePermissions).ThenInclude(rp => rp.Permission)
-                .FirstOrDefaultAsync(r => r.Id == dto.RoleId && r.IsActive, cancellationToken)
-            : await context.Roles.Include(r => r.RolePermissions).ThenInclude(rp => rp.Permission)
-                .FirstOrDefaultAsync(r => r.NormalizedName == "MEMBER" && r.IsActive, cancellationToken);
-        if (role is null || (role.IsSystem && role.NormalizedName == "PROJECT OWNER") ||
-            (!currentUser.IsAdmin && !role.AssignableByProjectOwner))
-            return Fail(result, ServiceErrorType.Validation, "The selected role is unavailable for assignment by this project owner.");
-        if (dto.RoleId.HasValue && !currentUser.IsAdmin && currentUser.UserId.HasValue &&
-            !await permissions.HasAsync(currentUser.UserId.Value, projectId, ProjectPermissionKeys.MembersAssignRole, cancellationToken))
-            return Fail(result, ServiceErrorType.Forbidden, "You do not have permission to assign roles to project members.");
+        var role = await context.Roles.Include(r => r.RolePermissions).ThenInclude(rp => rp.Permission)
+            .FirstOrDefaultAsync(r => r.Id == dto.RoleId && r.IsActive, cancellationToken);
+        if (role is null || (role.IsSystem && role.NormalizedName == "PROJECT OWNER"))
+            return Fail(result, ServiceErrorType.Validation, "The selected role is unavailable for assignment.");
 
         var participant = new ProjectParticipant
         {
@@ -321,16 +317,15 @@ public sealed class ProjectService(
     public async Task<ServiceResult> AssignMemberRoleAsync(int projectId, int userId, int roleId, CancellationToken cancellationToken = default)
     {
         var result = new ServiceResult();
-        if (!await CanManageProjectAsync(projectId, ProjectPermissionKeys.MembersAssignRole, cancellationToken))
+        if (!currentUser.IsAdmin)
             return Fail(result, currentUser.UserId.HasValue ? ServiceErrorType.Forbidden : ServiceErrorType.Unauthorized,
-                "Only the project owner or SuperAdmin can assign project roles.");
+                "Only a SuperAdmin can assign project roles.");
         var member = await projectRepository.GetParticipantAsync(projectId, userId, cancellationToken: cancellationToken);
         if (member is null || member.IsOwner)
             return Fail(result, ServiceErrorType.NotFound, "Active project member not found.");
         var role = await context.Roles.FirstOrDefaultAsync(r => r.Id == roleId && r.IsActive, cancellationToken);
-        if (role is null || (role.IsSystem && role.NormalizedName == "PROJECT OWNER") ||
-            (!currentUser.IsAdmin && !role.AssignableByProjectOwner))
-            return Fail(result, ServiceErrorType.Validation, "The selected role is unavailable for assignment by this project owner.");
+        if (role is null || (role.IsSystem && role.NormalizedName == "PROJECT OWNER"))
+            return Fail(result, ServiceErrorType.Validation, "The selected role is unavailable for assignment.");
         var oldRoleId = member.RoleId;
         member.RoleId = roleId;
         audit.Record("ProjectMember.RoleAssigned", "ProjectParticipant", member.Id, projectId,
@@ -343,15 +338,13 @@ public sealed class ProjectService(
     public async Task<ServiceResult<List<AccessRoleResponseDto>>> GetAssignableRolesAsync(int projectId, CancellationToken cancellationToken = default)
     {
         var result = new ServiceResult<List<AccessRoleResponseDto>>();
-        if (!currentUser.IsAdmin && (!currentUser.UserId.HasValue ||
-            !await projectRepository.IsProjectOwnerAsync(projectId, currentUser.UserId.Value, cancellationToken) ||
-            !await permissions.HasAsync(currentUser.UserId.Value, projectId, ProjectPermissionKeys.MembersAssignRole, cancellationToken)))
+        if (!currentUser.IsAdmin)
             return Fail(result, currentUser.UserId.HasValue ? ServiceErrorType.Forbidden : ServiceErrorType.Unauthorized,
-                "Only the project owner or SuperAdmin can view assignable roles.");
+                "Only a SuperAdmin can view roles available for project assignment.");
         if (!await context.Projects.AnyAsync(p => p.Id == projectId && p.ArchivedAtUtc == null, cancellationToken))
             return Fail(result, ServiceErrorType.NotFound, "Active project not found.");
         result.Data = await context.Roles.Include(r => r.RolePermissions).ThenInclude(rp => rp.Permission)
-            .Where(r => r.IsActive && (currentUser.IsAdmin || r.AssignableByProjectOwner))
+            .Where(r => r.IsActive && !(r.IsSystem && r.NormalizedName == "PROJECT OWNER"))
             .OrderBy(r => r.Name).Select(r => new AccessRoleResponseDto
             {
                 Id = r.Id, Name = r.Name, IsActive = r.IsActive, IsSystem = r.IsSystem,
@@ -419,9 +412,9 @@ public sealed class ProjectService(
         var project = await projectRepository.FindByIDAsync(id, cancellationToken);
         if (project is null || project.ArchivedAtUtc.HasValue)
             return Fail(result, ServiceErrorType.NotFound, "Active project not found.");
-        if (!await CanManageProjectAsync(id, ProjectPermissionKeys.ProjectsUpdate, cancellationToken))
+        if (!await CanUseProjectPermissionAsync(id, ProjectPermissionKeys.ProjectsUpdate, cancellationToken))
             return Fail(result, currentUser.UserId.HasValue ? ServiceErrorType.Forbidden : ServiceErrorType.Unauthorized,
-                "Only the project owner or SuperAdmin can update this project.");
+                "You do not have permission to update this project.");
         var ownerId = project.Participants.FirstOrDefault(p => p.IsOwner && p.IsActive)?.UserId;
         if (dto.OwnerId != ownerId)
             return Fail(result, ServiceErrorType.Validation, "Use the ownership transfer endpoint to change the project owner.");
@@ -461,6 +454,10 @@ public sealed class ProjectService(
     private async Task<bool> CanManageProjectAsync(int projectId, string permissionKey, CancellationToken cancellationToken)
         => currentUser.IsAdmin || (currentUser.UserId.HasValue &&
             await projectRepository.IsProjectOwnerAsync(projectId, currentUser.UserId.Value, cancellationToken) &&
+            await permissions.HasAsync(currentUser.UserId.Value, projectId, permissionKey, cancellationToken));
+
+    private async Task<bool> CanUseProjectPermissionAsync(int projectId, string permissionKey, CancellationToken cancellationToken)
+        => currentUser.IsAdmin || (currentUser.UserId.HasValue &&
             await permissions.HasAsync(currentUser.UserId.Value, projectId, permissionKey, cancellationToken));
 
     private async Task<int?> FindRoleIdAsync(string normalizedName, CancellationToken cancellationToken)

@@ -42,6 +42,8 @@ namespace TaskTrackerAPI.Tests.Services
             var unitOfWork = new Mock<IUnitOfWork>();
             var currentUser = new Mock<ICurrentUserService>();
             var comment = new Mock<ICommentRepository>();
+            var permissions = new Mock<IProjectPermissionService>();
+            var audit = new Mock<IAuditLogWriter>();
 
             currentUser.Setup(c => c.IsAdmin).Returns(false);
 
@@ -51,7 +53,9 @@ namespace TaskTrackerAPI.Tests.Services
                 userRepository.Object,
                 unitOfWork.Object,
                 currentUser.Object,
-                comment.Object
+                comment.Object,
+                permissions.Object,
+                audit.Object
                 );
             var pagination = new PaginationQueryDto
             {

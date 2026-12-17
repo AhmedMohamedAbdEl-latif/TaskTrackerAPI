@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using TaskTrackerAPI.Repository.Auth;
 using TaskTrackerAPI.Services.Auth;
@@ -17,8 +18,17 @@ namespace TaskTrackerAPI.Extensions
             // Database
             services.AddDbContextFactory<TaskTrackerContext>(options =>
             {
-                options.UseSqlServer(
-                    configuration.GetConnectionString("TaskTrackerDatabase"));
+                var connectionString = configuration.GetConnectionString("TaskTrackerDatabase");
+                var connectionStringBuilder = new SqlConnectionStringBuilder(connectionString)
+                {
+                    ConnectTimeout = 60
+                };
+
+                // Keep a longer connection timeout for Azure SQL serverless wake-up.
+                // Do not enable EF's global retry strategy here: several application
+                // workflows intentionally open transactions and must be explicitly
+                // executed as retryable units before that strategy can be enabled.
+                options.UseSqlServer(connectionStringBuilder.ConnectionString);
 
                 if (environment.IsDevelopment())
                     options.LogTo(Console.WriteLine, LogLevel.Information);
@@ -84,7 +94,8 @@ namespace TaskTrackerAPI.Extensions
                 Directory.CreateDirectory(productionKeysPath);
                 var certificate = X509CertificateLoader.LoadPkcs12FromFile(
                     resolvedCertificatePath,
-                    certificatePassword);
+                    certificatePassword,
+                    X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.EphemeralKeySet);
                 dataProtection
                     .PersistKeysToFileSystem(new DirectoryInfo(productionKeysPath))
                     .ProtectKeysWithCertificate(certificate);

@@ -63,7 +63,7 @@ namespace TaskTrackerAPI.Controllers
         }
 
         // GET: api/projects/{id}
-        [Authorize]
+        [Authorize(Roles = "SuperAdmin")]
         [HttpPost]
         public async Task<IActionResult> Create(ProjectDto projectDto, CancellationToken cancellationToken)
         {

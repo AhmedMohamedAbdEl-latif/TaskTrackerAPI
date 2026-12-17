@@ -1,4 +1,6 @@
 <Solution>
-  <Project Path="TaskTrackerAPI.Tests/TaskTrackerAPI.Tests.csproj" />
+  <Project Path="TaskTrackerAPI.Tests/TaskTrackerAPI.Tests.csproj">
+    <Build Solution="Debug|*" Project="true" />
+  </Project>
   <Project Path="TaskTrackerAPI/TaskTrackerAPI.csproj" />
 </Solution>
